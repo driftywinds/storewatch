@@ -1,0 +1,21 @@
+services:
+  telegram-bot:
+#    build: .
+    image: ghcr.io/driftywinds/storewatch
+    container_name: storewatch
+    restart: unless-stopped
+    environment:
+#      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+#      - ADMIN_USER_ID=${ADMIN_USER_ID}
+#      - ALLOWED_GROUP_ID=${ALLOWED_GROUP_ID}
+#      - ALLOWED_TOPIC_ID=${ALLOWED_TOPIC_ID:-0}
+      - DATA_DIR=/app/data
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
