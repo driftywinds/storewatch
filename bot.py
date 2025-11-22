@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""
-App Store Version Monitor Telegram Bot - Group Topic (GT) Version
-Monitors iOS app versions and posts updates to a specific Telegram group topic
-Now supports anonymous admins!
-"""
 
 import os
 import json
@@ -20,7 +15,7 @@ from telegram.ext import (
     ContextTypes,
     filters
 )
-from telegram.constants import ParseMode
+from telegram.constants import ParseMode, ChatType
 from dotenv import load_dotenv
 
 # Load environment variables from .env file
@@ -127,8 +122,16 @@ class DataManager:
         except Exception as e:
             logger.error(f"Error saving data: {e}")
 
-async def is_user_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
-    """Check if user is admin - handles both regular and anonymous admins"""
+def is_dm(chat_type: str) -> bool:
+    """Check if the chat is a private DM"""
+    return chat_type == ChatType.PRIVATE
+
+def is_admin_user(user_id: int) -> bool:
+    """Check if user ID matches the admin"""
+    return user_id == ADMIN_USER_ID
+
+async def is_user_admin_in_group(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Check if user is admin in group context - handles anonymous admins"""
     user_id = update.effective_user.id
     chat_id = update.effective_chat.id
     
@@ -167,12 +170,26 @@ def is_allowed_chat(chat_id: int, message_thread_id: Optional[int] = None) -> bo
     return message_thread_id == ALLOWED_TOPIC_ID
 
 async def check_permissions(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
-    """Check if user is admin and in allowed chat"""
+    """
+    Check if user has permissions based on context:
+    - In DMs: Only the admin user can interact
+    - In groups: Admin user or anonymous admin in the configured group/topic
+    """
     user_id = update.effective_user.id
     chat_id = update.effective_chat.id
+    chat_type = update.effective_chat.type
     message_thread_id = update.message.message_thread_id if update.message else None
     
-    if not await is_user_admin(update, context):
+    # In DMs, only allow the admin user
+    if is_dm(chat_type):
+        if not is_admin_user(user_id):
+            # Silently ignore messages from non-admin users in DM
+            logger.info(f"Ignoring DM from non-admin user {user_id}")
+            return False
+        return True
+    
+    # In groups, check both admin status and allowed chat
+    if not await is_user_admin_in_group(update, context):
         await update.message.reply_text(
             "❌ Only the bot admin can use this command.",
             message_thread_id=message_thread_id
@@ -194,22 +211,40 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await check_permissions(update, context):
         return
     
-    message_thread_id = update.message.message_thread_id
+    chat_type = update.effective_chat.type
+    message_thread_id = update.message.message_thread_id if not is_dm(chat_type) else None
     
-    welcome_message = (
-        "👋 *App Store Version Monitor - Group Topic Edition*\n\n"
-        "This bot monitors iOS app versions and posts updates to this topic.\n\n"
-        "*Admin Commands:*\n"
-        "/add - Add an app to monitor (ID, bundle ID, or URL)\n"
-        "/list - View all monitored apps\n"
-        "/remove - Remove an app from monitoring\n"
-        "/status - Check monitoring status\n"
-        "/config - Show current configuration\n"
-        "/help - Show this help message\n\n"
-        "Apps are checked every hour for updates! 🔄\n\n"
-        "_Note: Only the bot admin can manage apps._\n"
-        "_✓ Anonymous admin mode supported!_"
-    )
+    if is_dm(chat_type):
+        welcome_message = (
+            "👋 *App Store Version Monitor - Admin Panel*\n\n"
+            "Welcome to the admin control panel! You can manage all bot settings from here.\n\n"
+            "*Available Commands:*\n"
+            "/add - Add an app to monitor\n"
+            "/list - View all monitored apps\n"
+            "/remove - Remove an app from monitoring\n"
+            "/status - Check monitoring status\n"
+            "/config - Show current configuration\n"
+            "/help - Show this help message\n\n"
+            "💡 *Tip:* All commands work here in DM for easier management!\n\n"
+            "🔔 Updates are posted to your configured group/topic automatically."
+        )
+    else:
+        welcome_message = (
+            "👋 *App Store Version Monitor - Group Topic Edition*\n\n"
+            "This bot monitors iOS app versions and posts updates to this topic.\n\n"
+            "*Admin Commands:*\n"
+            "/add - Add an app to monitor (ID, bundle ID, or URL)\n"
+            "/list - View all monitored apps\n"
+            "/remove - Remove an app from monitoring\n"
+            "/status - Check monitoring status\n"
+            "/config - Show current configuration\n"
+            "/help - Show this help message\n\n"
+            "Apps are checked every hour for updates! 🔄\n\n"
+            "_Note: Only the bot admin can manage apps._\n"
+            "_✓ Anonymous admin mode supported!_\n"
+            "_💬 You can also manage the bot via DM!_"
+        )
+    
     await update.message.reply_text(
         welcome_message, 
         parse_mode=ParseMode.MARKDOWN,
@@ -225,9 +260,14 @@ async def config_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not await check_permissions(update, context):
         return
     
-    message_thread_id = update.message.message_thread_id
+    chat_type = update.effective_chat.type
+    message_thread_id = update.message.message_thread_id if not is_dm(chat_type) else None
     user_id = update.effective_user.id
-    admin_status = "👤 Anonymous Admin" if user_id == ANONYMOUS_ADMIN_ID else f"👤 User ID: {user_id}"
+    
+    if is_dm(chat_type):
+        admin_status = f"👤 Admin (You)"
+    else:
+        admin_status = "👤 Anonymous Admin" if user_id == ANONYMOUS_ADMIN_ID else f"👤 User ID: {user_id}"
     
     config_message = (
         "*Current Configuration:*\n\n"
@@ -249,7 +289,8 @@ async def add_app(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await check_permissions(update, context):
         return
     
-    message_thread_id = update.message.message_thread_id
+    chat_type = update.effective_chat.type
+    message_thread_id = update.message.message_thread_id if not is_dm(chat_type) else None
     
     if not context.args:
         await update.message.reply_text(
@@ -309,12 +350,14 @@ async def add_app(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     
     DataManager.save_data(data)
     
+    location_msg = "Updates will be posted to the configured topic! 🔔" if is_dm(chat_type) else "Updates will be posted to this topic! 🔔"
+    
     await status_msg.edit_text(
         f"✅ *Added to monitoring:*\n\n"
         f"📱 {app_info['trackName']}\n"
         f"📊 Current Version: `{app_info['version']}`\n"
         f"🆔 Bundle ID: `{app_info['bundleId']}`\n\n"
-        f"Updates will be posted to this topic! 🔔",
+        f"{location_msg}",
         parse_mode=ParseMode.MARKDOWN
     )
 
@@ -323,7 +366,8 @@ async def list_apps(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await check_permissions(update, context):
         return
     
-    message_thread_id = update.message.message_thread_id
+    chat_type = update.effective_chat.type
+    message_thread_id = update.message.message_thread_id if not is_dm(chat_type) else None
     data = DataManager.load_data()
     apps = data.get('apps', {})
     
@@ -355,7 +399,8 @@ async def remove_app(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if not await check_permissions(update, context):
         return
     
-    message_thread_id = update.message.message_thread_id
+    chat_type = update.effective_chat.type
+    message_thread_id = update.message.message_thread_id if not is_dm(chat_type) else None
     data = DataManager.load_data()
     apps = data.get('apps', {})
     
@@ -390,12 +435,17 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     query = update.callback_query
     await query.answer()
     
-    # Check if user is admin (supports anonymous admin)
+    # Check if user is admin (supports anonymous admin in groups, only admin in DMs)
     user_id = query.from_user.id
+    chat_type = query.message.chat.type
     is_admin = False
     
-    if user_id == ADMIN_USER_ID or user_id == ANONYMOUS_ADMIN_ID:
-        is_admin = True
+    if is_dm(chat_type):
+        # In DMs, only the actual admin user
+        is_admin = is_admin_user(user_id)
+    else:
+        # In groups, allow anonymous admin too
+        is_admin = (user_id == ADMIN_USER_ID or user_id == ANONYMOUS_ADMIN_ID)
     
     if not is_admin:
         await query.edit_message_text("❌ Only the admin can do this.")
@@ -426,7 +476,8 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not await check_permissions(update, context):
         return
     
-    message_thread_id = update.message.message_thread_id
+    chat_type = update.effective_chat.type
+    message_thread_id = update.message.message_thread_id if not is_dm(chat_type) else None
     data = DataManager.load_data()
     apps = data.get('apps', {})
     app_count = len(apps)
@@ -526,7 +577,8 @@ def main() -> None:
         raise ValueError("ALLOWED_GROUP_ID must be set")
     
     logger.info(f"Bot configured - Admin: {ADMIN_USER_ID}, Group: {ALLOWED_GROUP_ID}, Topic: {ALLOWED_TOPIC_ID}")
-    logger.info("Anonymous admin support enabled!")
+    logger.info("Anonymous admin support enabled in groups!")
+    logger.info("DM management enabled for admin user!")
     
     # Create application
     application = Application.builder().token(token).build()
